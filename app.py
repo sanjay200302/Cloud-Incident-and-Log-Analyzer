@@ -5,10 +5,11 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.agents import create_agents, get_project_client
+from src.agents import get_or_create_agents, get_project_client
 from src.integrations import dispatch_teams_alert
 from src.orchestrator import run_agent_step, save_audit_trail
 from src.schemas import InvestigationReport, TriageReport
+from src.tools import set_request_logs
 from tests.evaluate import evaluate_retrieval, evaluate_security
 
 # --- Page Config ---
@@ -22,7 +23,6 @@ st.set_page_config(
 LOG_FILE_PATH = Path("data/sample_logs.log")
 OUTPUT_DIR = Path("outputs")
 
-
 def load_sample_logs() -> str:
     if LOG_FILE_PATH.exists():
         return LOG_FILE_PATH.read_text(encoding="utf-8")
@@ -31,7 +31,6 @@ def load_sample_logs() -> str:
         "2026-12-04T10:13:46Z CRITICAL [payment-api] Transaction failed due to upstream ERR_DB_TIMEOUT\n"
         "2026-12-04T10:15:22Z ERROR [recommendation-engine] ERR_MODEL_OOM: CUDA out of memory during batch inference\n"
     )
-
 
 def parse_log_metrics(raw_logs: str) -> dict:
     lines = [line.strip() for line in raw_logs.splitlines() if line.strip()]
@@ -48,18 +47,18 @@ def parse_log_metrics(raw_logs: str) -> dict:
             counts["INFO"] += 1
     return {"total": len(lines), "counts": counts}
 
-
 # --- Session State Init ---
 if "logs_text" not in st.session_state:
     st.session_state.logs_text = load_sample_logs()
 if "results" not in st.session_state:
     st.session_state.results = None
-
+if "foundry_bundle" not in st.session_state:
+    st.session_state.foundry_bundle = None
 
 # --- Sidebar Controls ---
 with st.sidebar:
     st.header("⚙️ Control Panel")
-    st.caption("Model: `gpt-4.1-mini` | Microsoft Foundry")
+    st.caption("Model: `gpt-4.1-mini` | Persistent Foundry Agents")
 
     log_source = st.radio(
         "Log Ingestion Source",
@@ -90,7 +89,6 @@ with st.sidebar:
         use_container_width=True,
     )
 
-
 # --- Header & KPI Row ---
 st.title("🛡️ Multi-Agent Cloud Incident & Log Analyzer")
 st.markdown(
@@ -103,7 +101,6 @@ c1.metric("Total Log Lines", metrics["total"])
 c2.metric("Critical Events", metrics["counts"]["CRITICAL"])
 c3.metric("Errors", metrics["counts"]["ERROR"])
 c4.metric("Warnings", metrics["counts"]["WARN"])
-
 
 # --- Log Telemetry & Severity Breakdown ---
 col_logs, col_chart = st.columns([2, 1])
@@ -121,14 +118,13 @@ with col_chart:
         st.write(f"**{level}**: {count} ({pct}%)")
         st.progress(count / total_lines)
 
-
 # --- Execute Multi-Agent Pipeline ---
 if run_btn:
     if not st.session_state.logs_text.strip():
         st.warning("Please provide or load log data before starting the analysis.")
     else:
-        LOG_FILE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        LOG_FILE_PATH.write_text(st.session_state.logs_text, encoding="utf-8")
+        # Bind UI logs directly to thread-safe memory context (zero disk coupling)
+        set_request_logs(st.session_state.logs_text)
 
         if simulate_stream:
             lines = st.session_state.logs_text.splitlines()
@@ -139,15 +135,19 @@ if run_btn:
                 time.sleep(stream_speed)
             log_placeholder.code(st.session_state.logs_text, language="log")
 
-        triage_agent = investigator_agent = critic_agent = None
-        client = None
         start_time = time.perf_counter()
         step_latencies = {}
 
-        with st.status("Initializing Microsoft Foundry Agents...", expanded=True) as status:
+        with st.status("Connecting to Persistent Microsoft Foundry Agents...", expanded=True) as status:
             try:
-                client = get_project_client()
-                triage_agent, investigator_agent, critic_agent = create_agents(client)
+                if st.session_state.foundry_bundle is None:
+                    client = get_project_client()
+                    agents = get_or_create_agents(client)
+                    st.session_state.foundry_bundle = (client, agents)
+                else:
+                    client, agents = st.session_state.foundry_bundle
+
+                triage_agent, investigator_agent, critic_agent = agents
 
                 # Step 1: Distributed Triage Agent
                 t0 = time.perf_counter()
@@ -201,18 +201,9 @@ if run_btn:
                 status.update(label=f"Analysis Complete in {elapsed:.2f}s!", state="complete", expanded=False)
 
             except Exception as exc:
+                st.session_state.foundry_bundle = None
                 status.update(label="Agent Pipeline Failed", state="error")
                 st.error(f"Execution error: {exc}")
-
-            finally:
-                if client is not None:
-                    for agent in (triage_agent, investigator_agent, critic_agent):
-                        if agent is not None:
-                            try:
-                                client.delete_agent(agent.id)
-                            except Exception:
-                                pass
-
 
 # --- Render Results ---
 if st.session_state.results:
@@ -231,7 +222,7 @@ if st.session_state.results:
             "🛡️ Final Guarded Report",
             "1️⃣ Distributed Triage JSON",
             "2️⃣ Calibrated Investigation JSON",
-            "📊 Applied Science Eval",
+            "📊 Applied Science Eval (50 Cases)",
             "🔭 Agent Observability & Teams",
         ]
     )
@@ -256,19 +247,19 @@ if st.session_state.results:
             "### Offline Retrieval, Calibration & Guardrail Benchmark (`tests/evaluate.py`)"
         )
         st.caption(
-            "Deterministic zero-token evaluation of Hybrid RRF+LSA Runbook Retrieval "
-            "(across 3 SOPs), Expected Calibration Error (ECE), and Prompt-Injection "
-            "Pre-Filtering."
+            "50-case deterministic evaluation of Hybrid RRF+LSA Runbook Retrieval "
+            "(30 cases), Expected Calibration Error (ECE), and Prompt-Injection "
+            "Pre-Filtering (20 cases)."
         )
-        if st.button("▶️ Run Offline Benchmark", use_container_width=False):
-            r_p, r_r, r_f1, r_lat, ece = evaluate_retrieval()
-            s_p, s_r, s_f1, s_lat = evaluate_security()
+        if st.button("▶️ Run 50-Case Offline Benchmark", use_container_width=False):
+            r_p, r_r, r_f1, r_lat, ece = evaluate_retrieval(verbose=False)
+            s_p, s_r, s_f1, s_lat = evaluate_security(verbose=False)
             st.markdown(
                 f"""
-| Component | Precision | Recall | F1-Score | ECE | Avg Latency |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| Hybrid RRF + LSA Retriever | {r_p:.3f} | {r_r:.3f} | {r_f1:.3f} | {ece:.3f} | {r_lat:.2f} ms |
-| Prompt-Injection Pre-Filter | {s_p:.3f} | {s_r:.3f} | {s_f1:.3f} | N/A | {s_lat:.3f} ms |
+| Component | Test Cases | Precision | Recall | F1-Score | ECE | Avg Latency |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hybrid RRF + LSA Retriever | 30 | {r_p:.3f} | {r_r:.3f} | {r_f1:.3f} | {ece:.3f} | {r_lat:.2f} ms |
+| Prompt-Injection Pre-Filter | 20 | {s_p:.3f} | {s_r:.3f} | {s_f1:.3f} | N/A | {s_lat:.3f} ms |
 """
             )
 

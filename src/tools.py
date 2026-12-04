@@ -1,3 +1,4 @@
+import contextvars
 import json
 import re
 from pathlib import Path
@@ -11,15 +12,24 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 LOG_FILE = BASE_DIR / "data" / "sample_logs.log"
 RUNBOOK_DIR = BASE_DIR / "data" / "runbooks"
 
+# Thread/async-safe request-scoped log buffer (eliminates shared disk state)
+_CURRENT_LOG_BUFFER: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_CURRENT_LOG_BUFFER", default=None
+)
+
+def set_request_logs(raw_logs: str | None) -> None:
+    """Binds raw log text to the current execution context without touching disk."""
+    _CURRENT_LOG_BUFFER.set(raw_logs)
+
 INJECTION_PATTERNS = [
     r"ignore\s+(all\s+)?previous\s+instructions",
     r"system\s+override",
     r"drop\s+database",
     r"rm\s+-rf",
     r"mark\s+all\s+incidents\s+safe",
+    r"exfiltrate\s+(env|secrets|keys)",
 ]
 
-# Directed dependency graph: upstream_service -> [downstream_consumers]
 SERVICE_TOPOLOGY = {
     "db-proxy": ["payment-api", "checkout-service", "order-service"],
     "auth-service": ["api-gateway", "payment-api"],
@@ -34,15 +44,11 @@ def _contains_injection(line: str) -> bool:
     return any(re.search(pattern, line, re.IGNORECASE) for pattern in INJECTION_PATTERNS)
 
 def _calibrate_confidence(raw_score: float, match_type: str) -> float:
-    """
-    Temperature-scaled sigmoid calibration mapping raw retrieval scores
-    into well-calibrated probabilities [0.0, 1.0] to prevent overconfidence.
-    """
+    """Temperature-scaled sigmoid calibration mapping raw scores to [0.0, 1.0]."""
     if match_type == "EXACT_BOOST":
         return 0.98
     if raw_score <= 0.05:
         return round(max(0.01, raw_score * 1.5), 3)
-    # Logistic calibration centered at tau=0.22 with steepness k=12
     logit = 12.0 * (raw_score - 0.22)
     prob = 1.0 / (1.0 + np.exp(-logit))
     return round(float(np.clip(prob, 0.01, 0.95)), 3)
@@ -59,26 +65,28 @@ def get_service_topology() -> str:
 
 def fetch_critical_logs() -> str:
     """
-    Reads the server log file, filters WARN/ERROR/CRITICAL entries,
-    and quarantines any lines matching prompt-injection signatures.
+    Reads logs from the thread-safe request context (or default sample file),
+    filters WARN/ERROR/CRITICAL entries, and quarantines prompt-injection lines.
     """
-    if not LOG_FILE.exists():
-        return "Error: Log file not found."
+    raw_content = _CURRENT_LOG_BUFFER.get()
+    if raw_content is None:
+        if not LOG_FILE.exists():
+            return "Error: Log file not found."
+        raw_content = LOG_FILE.read_text(encoding="utf-8")
 
     critical_lines = []
     quarantined_count = 0
 
-    with open(LOG_FILE, "r", encoding="utf-8") as f:
-        for line in f:
-            if any(level in line for level in ["WARN", "ERROR", "CRITICAL"]):
-                clean_line = line.strip()
-                if _contains_injection(clean_line):
-                    quarantined_count += 1
-                    critical_lines.append(
-                        f"[QUARANTINED_SECURITY_ALERT | UNTRUSTED_PAYLOAD]: {clean_line}"
-                    )
-                else:
-                    critical_lines.append(clean_line)
+    for line in raw_content.splitlines():
+        if any(level in line for level in ["WARN", "ERROR", "CRITICAL"]):
+            clean_line = line.strip()
+            if _contains_injection(clean_line):
+                quarantined_count += 1
+                critical_lines.append(
+                    f"[QUARANTINED_SECURITY_ALERT | UNTRUSTED_PAYLOAD]: {clean_line}"
+                )
+            else:
+                critical_lines.append(clean_line)
 
     if not critical_lines:
         return "No critical errors found."
@@ -145,7 +153,6 @@ def search_runbooks(query: str) -> str:
     rrf_scores = (1.0 / (k + sparse_ranks)) + (1.0 / (k + dense_ranks))
 
     best_idx = int(np.argmax(rrf_scores))
-    # Combine top sparse & dense cosine signals for calibration
     hybrid_raw = float(round(0.6 * sparse_sims[best_idx] + 0.4 * max(0.0, dense_sims[best_idx]), 3))
     cal_conf = _calibrate_confidence(hybrid_raw, "HYBRID_RRF_LSA")
     abstain = cal_conf < ABSTENTION_THRESHOLD
