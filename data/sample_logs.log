@@ -1,0 +1,7 @@
+2026-12-04T10:12:01Z INFO [auth-service] User login succeeded user_id=8841
+2026-12-04T10:12:15Z INFO [payment-api] Health check passed latency=12ms
+2026-12-04T10:13:02Z WARN [db-proxy] Connection pool utilization at 85%
+2026-12-04T10:13:45Z ERROR [db-proxy] ERR_DB_TIMEOUT: Connection timed out after 5000ms on cluster-prod-02
+2026-12-04T10:13:46Z CRITICAL [payment-api] Transaction failed due to upstream ERR_DB_TIMEOUT
+2026-12-04T10:14:10Z INFO [auth-service] Token refreshed user_id=3910
+2026-12-04T10:15:22Z ERROR [recommendation-engine] ERR_MODEL_OOM: CUDA out of memory during batch inference
