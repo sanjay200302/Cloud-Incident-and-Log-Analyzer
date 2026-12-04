@@ -1,6 +1,15 @@
-﻿.env
+﻿# Environment & Secrets
+.env
 .venv/
+venv/
+
+# Python Cache
 __pycache__/
-*.pyc
-.chroma/
-.DS_Store
+*.py[cod]
+*$py.class
+
+# Generated Audit Logs
+outputs/
+
+# IDE
+.vscode/

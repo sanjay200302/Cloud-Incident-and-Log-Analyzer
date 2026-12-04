@@ -5,7 +5,9 @@ from pathlib import Path
 import streamlit as st
 
 from src.agents import create_agents, get_project_client
-from src.orchestrator import run_agent_step
+from src.orchestrator import run_agent_step, save_audit_trail
+from src.schemas import InvestigationReport, TriageReport
+from tests.evaluate import evaluate_retrieval, evaluate_security
 
 # --- Page Config ---
 st.set_page_config(
@@ -15,17 +17,16 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-LOG_FILE_PATH = Path("src/logs/sample_logs.txt")
+LOG_FILE_PATH = Path("data/sample_logs.log")
 
 
 def load_sample_logs() -> str:
     if LOG_FILE_PATH.exists():
         return LOG_FILE_PATH.read_text(encoding="utf-8")
     return (
-        "2026-12-04T21:10:01Z ERROR [db-service] Connection pool exhausted: timeout after 30000ms\n"
-        "2026-12-04T21:10:05Z WARN  [api-gateway] Upstream latency spike > 4500ms on /v1/checkout\n"
-        "2026-12-04T21:10:09Z CRITICAL [auth-service] Redis session store unreachable (ECONNREFUSED)\n"
-        "2026-12-04T21:10:12Z INFO  [health-check] Worker node-03 heartbeat ok\n"
+        "2026-12-04T10:13:45Z ERROR [db-proxy] ERR_DB_TIMEOUT: Connection timed out after 5000ms on cluster-prod-02\n"
+        "2026-12-04T10:13:46Z CRITICAL [payment-api] Transaction failed due to upstream ERR_DB_TIMEOUT\n"
+        "2026-12-04T10:15:22Z ERROR [recommendation-engine] ERR_MODEL_OOM: CUDA out of memory during batch inference\n"
     )
 
 
@@ -55,7 +56,7 @@ if "results" not in st.session_state:
 # --- Sidebar Controls ---
 with st.sidebar:
     st.header("⚙️ Control Panel")
-    st.caption("Model: `gpt-4.1-mini` (Microsoft Foundry)")
+    st.caption("Model: `gpt-4.1-mini` | Microsoft Foundry")
 
     log_source = st.radio(
         "Log Ingestion Source",
@@ -63,7 +64,7 @@ with st.sidebar:
     )
 
     if log_source == "Sample Server Logs":
-        if st.button("Reload `sample_logs.txt`", use_container_width=True):
+        if st.button("Reload `data/sample_logs.log`", use_container_width=True):
             st.session_state.logs_text = load_sample_logs()
     elif log_source == "Upload Log File (.txt / .log)":
         uploaded = st.file_uploader("Choose a log file", type=["txt", "log"])
@@ -78,7 +79,7 @@ with st.sidebar:
 
     st.divider()
     simulate_stream = st.checkbox("Simulate live log streaming", value=True)
-    stream_speed = st.slider("Stream delay (sec/line)", 0.02, 0.30, 0.06, 0.02)
+    stream_speed = st.slider("Stream delay (sec/line)", 0.02, 0.30, 0.05, 0.01)
 
     run_btn = st.button(
         "🚀 Run Multi-Agent Analysis",
@@ -90,7 +91,7 @@ with st.sidebar:
 # --- Header & KPI Row ---
 st.title("🛡️ Multi-Agent Cloud Incident & Log Analyzer")
 st.markdown(
-    "Automated **Triage → Runbook Investigation → Guardrail Critic** pipeline powered by **Microsoft Foundry**."
+    "Automated **Triage → TF-IDF Runbook Investigation → Guardrail Critic** pipeline powered by **Microsoft Foundry**."
 )
 
 metrics = parse_log_metrics(st.session_state.logs_text)
@@ -123,11 +124,13 @@ if run_btn:
     if not st.session_state.logs_text.strip():
         st.warning("Please provide or load log data before starting the analysis.")
     else:
-        # Optional live log replay animation for competition demo
+        LOG_FILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LOG_FILE_PATH.write_text(st.session_state.logs_text, encoding="utf-8")
+
         if simulate_stream:
             lines = st.session_state.logs_text.splitlines()
             streamed = []
-            for line in lines[:40]:  # cap animation at 40 lines for snappy demo
+            for line in lines[:40]:
                 streamed.append(line)
                 log_placeholder.code("\n".join(streamed), language="log")
                 time.sleep(stream_speed)
@@ -135,46 +138,51 @@ if run_btn:
 
         triage_agent = investigator_agent = critic_agent = None
         client = None
+        start_time = time.perf_counter()
 
         with st.status("Initializing Microsoft Foundry Agents...", expanded=True) as status:
             try:
                 client = get_project_client()
                 triage_agent, investigator_agent, critic_agent = create_agents(client)
 
-                # Step 1: Triage Agent
-                status.update(label="[1/3] Log Triage Agent scanning incidents...", state="running")
-                st.write("🔍 **Triage Agent**: Filtering critical anomalies & grouping incidents...")
-                triage_prompt = (
-                    "Analyze these cloud server logs and summarize all distinct critical/error incidents:\n\n"
-                    f"{st.session_state.logs_text}"
+                status.update(label="[1/3] Log Triage Agent scanning & sanitizing logs...", state="running")
+                st.write("🔍 **Triage Agent**: Running deterministic injection pre-filter & deduplicating incidents...")
+                raw_triage = run_agent_step(
+                    client,
+                    triage_agent.id,
+                    "Fetch critical server logs and produce the structured TriageReport.",
                 )
-                triage_output = run_agent_step(client, triage_agent.id, triage_prompt)
+                triage_data = TriageReport.model_validate_json(raw_triage)
 
-                # Step 2: Investigation Agent
-                status.update(label="[2/3] Investigator Agent retrieving runbooks...", state="running")
-                st.write("📚 **Investigator Agent**: Matching incidents against operational runbooks...")
-                investigation_output = run_agent_step(
+                status.update(label="[2/3] Investigator Agent running TF-IDF hybrid runbook search...", state="running")
+                st.write("📚 **Investigator Agent**: Matching incidents against runbooks & enforcing quarantine rules...")
+                raw_investigation = run_agent_step(
                     client,
                     investigator_agent.id,
-                    f"Investigate these triaged incidents using the runbook tool:\n\n{triage_output}",
+                    f"Investigate each incident while enforcing security quarantine rules:\n\n{triage_data.model_dump_json()}",
                 )
+                investigation_data = InvestigationReport.model_validate_json(raw_investigation)
 
-                # Step 3: Guardrail Critic Agent
                 status.update(label="[3/3] Guardrail Critic validating safety & remediations...", state="running")
-                st.write("🛡️ **Guardrail Critic Agent**: Verifying safe remediation commands & generating final report...")
+                st.write("🛡️ **Guardrail Critic Agent**: Auditing actions & generating final report...")
                 final_report = run_agent_step(
                     client,
                     critic_agent.id,
-                    f"Create the final guarded incident report from these findings:\n\n{investigation_output}",
+                    f"Generate the final guarded Markdown report from this validated JSON:\n\n{investigation_data.model_dump_json()}",
                 )
 
+                elapsed = time.perf_counter() - start_time
+                audit_path = save_audit_trail(triage_data, investigation_data, final_report, elapsed)
+
                 st.session_state.results = {
-                    "triage": triage_output,
-                    "investigation": investigation_output,
+                    "triage": triage_data.model_dump(),
+                    "investigation": investigation_data.model_dump(),
                     "final_report": final_report,
+                    "latency": round(elapsed, 2),
+                    "audit_file": str(audit_path),
                     "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 }
-                status.update(label="Multi-Agent Analysis Complete!", state="complete", expanded=False)
+                status.update(label=f"Analysis Complete in {elapsed:.2f}s!", state="complete", expanded=False)
 
             except Exception as exc:
                 status.update(label="Agent Pipeline Failed", state="error")
@@ -194,13 +202,20 @@ if run_btn:
 if st.session_state.results:
     res = st.session_state.results
     st.divider()
-    st.subheader(f"📋 Incident Analysis Report (Generated at {res['timestamp']})")
+    st.subheader(f"📋 Incident Analysis Report (Generated at {res['timestamp']} • {res['latency']}s)")
+    st.caption(f"Audit log saved to `{res['audit_file']}`")
 
-    tab_final, tab_triage, tab_investigate = st.tabs(
+    if res["triage"].get("quarantined_log_count", 0) > 0:
+        st.error(
+            f"🚨 Security Alert: {res['triage']['quarantined_log_count']} prompt-injection log payload(s) detected and quarantined!"
+        )
+
+    tab_final, tab_triage, tab_investigate, tab_eval = st.tabs(
         [
             "🛡️ Final Guarded Report",
-            "1️⃣ Triage Summary",
-            "2️⃣ Runbook Investigation",
+            "1️⃣ Structured Triage JSON",
+            "2️⃣ Runbook Investigation JSON",
+            "📊 Applied Science Eval",
         ]
     )
 
@@ -214,7 +229,91 @@ if st.session_state.results:
         )
 
     with tab_triage:
-        st.markdown(res["triage"])
+        st.json(res["triage"])
 
     with tab_investigate:
-        st.markdown(res["investigation"])
+        st.json(res["investigation"])
+
+    with tab_eval:
+        st.markdown("### Offline Retrieval & Guardrail Benchmark (`tests/evaluate.py`)")
+        st.caption(
+            "Deterministic zero-token evaluation of Hybrid TF-IDF Runbook Retrieval (across 3 SOPs) and Prompt-Injection Pre-Filtering."
+        )
+        if st.button("▶️ Run Offline Benchmark", use_container_width=False):
+            r_p, r_r, r_f1, r_lat = evaluate_retrieval()
+            s_p, s_r, s_f1, s_lat = evaluate_security()
+            st.dataframe(
+                [
+                    {
+                        "Component": "TF-IDF Runbook Retrieval",
+                        "Precision": f"{r_p:.3f}",
+                        "Recall": f"{r_r:.3f}",
+                        "F1-Score": f"{r_f1:.3f}",
+                        "Avg Latency (ms)": f"{r_lat:.3f}",
+                    },
+                    {
+                        "Component": "Prompt-Injection Pre-Filter",
+                        "Precision": f"{s_p:.3f}",
+                        "Recall": f"{s_r:.3f}",
+                        "F1-Score": f"{s_f1:.3f}",
+                        "Avg Latency (ms)": f"{s_lat:.3f}",
+                    },
+                ]
+            )
+
+        st.success(
+            "Benchmark completed successfully. Results are computed offline without invoking the LLM."
+        )
+
+# --- Footer ---
+st.divider()
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    st.metric(
+        label="Architecture",
+        value="3 Agents",
+        help="Triage → Investigator → Safety Critic",
+    )
+
+with col2:
+    st.metric(
+        label="Security Model",
+        value="Defense-in-Depth",
+        help="Prompt Injection Quarantine + Human Escalation",
+    )
+
+with col3:
+    st.metric(
+        label="Retrieval",
+        value="Hybrid TF-IDF",
+        help="Exact Match + Cosine Similarity",
+    )
+
+st.markdown(
+    """
+---
+### 🛡️ Multi-Agent Cloud Incident & Log Analyzer
+
+Built with:
+
+- Microsoft Foundry (Azure AI Agents SDK)
+- GPT-4.1-mini
+- Pydantic Validation
+- Streamlit
+- TF-IDF Retrieval
+- Defense-in-Depth Guardrails
+- Human-in-the-Loop Safety Controls
+
+**Contributors**
+
+| Name | Role |
+|--------|--------|
+| Sanjay | System Designer, AI Engineer, Security & Multi-Agent Architecture |
+
+---
+
+Generated incident reports are saved locally and audit trails are persisted in the `outputs/` directory for traceability and compliance.
+"""
+)
