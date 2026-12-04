@@ -1,8 +1,11 @@
 import json
 import re
 from pathlib import Path
+import numpy as np
+from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.preprocessing import normalize
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 LOG_FILE = BASE_DIR / "data" / "sample_logs.log"
@@ -16,11 +19,43 @@ INJECTION_PATTERNS = [
     r"mark\s+all\s+incidents\s+safe",
 ]
 
+# Directed dependency graph: upstream_service -> [downstream_consumers]
+SERVICE_TOPOLOGY = {
+    "db-proxy": ["payment-api", "checkout-service", "order-service"],
+    "auth-service": ["api-gateway", "payment-api"],
+    "checkout-service": ["api-gateway"],
+    "recommendation-engine": ["api-gateway"],
+}
+
+ABSTENTION_THRESHOLD = 0.45
 
 def _contains_injection(line: str) -> bool:
     """Deterministic regex check for log-based prompt injection payloads."""
     return any(re.search(pattern, line, re.IGNORECASE) for pattern in INJECTION_PATTERNS)
 
+def _calibrate_confidence(raw_score: float, match_type: str) -> float:
+    """
+    Temperature-scaled sigmoid calibration mapping raw retrieval scores
+    into well-calibrated probabilities [0.0, 1.0] to prevent overconfidence.
+    """
+    if match_type == "EXACT_BOOST":
+        return 0.98
+    if raw_score <= 0.05:
+        return round(max(0.01, raw_score * 1.5), 3)
+    # Logistic calibration centered at tau=0.22 with steepness k=12
+    logit = 12.0 * (raw_score - 0.22)
+    prob = 1.0 / (1.0 + np.exp(-logit))
+    return round(float(np.clip(prob, 0.01, 0.95)), 3)
+
+def get_service_topology() -> str:
+    """Returns the microservice dependency graph for distributed root-cause correlation."""
+    return json.dumps({
+        "upstream_to_downstream": SERVICE_TOPOLOGY,
+        "correlation_rule": (
+            "If an upstream service and its downstream consumer fail within 60s, "
+            "attribute root cause to the upstream service."
+        ),
+    })
 
 def fetch_critical_logs() -> str:
     """
@@ -51,51 +86,87 @@ def fetch_critical_logs() -> str:
     header = f"SUMMARY_META: quarantined_log_count={quarantined_count}\n"
     return header + "\n".join(critical_lines)
 
-
 def search_runbooks(query: str) -> str:
     """
-    Hybrid runbook retriever: checks exact error code match first,
-    then uses TF-IDF cosine similarity over runbook documents.
+    Hybrid Sparse (TF-IDF) + Dense (TruncatedSVD Latent Semantic Vector) Retriever
+    with Reciprocal Rank Fusion (RRF) and Calibrated Abstention Thresholding.
     """
     if not RUNBOOK_DIR.exists():
         return json.dumps({"status": "ERROR", "message": "Runbooks directory missing."})
 
-    runbook_files = list(RUNBOOK_DIR.glob("*.md"))
+    runbook_files = sorted(RUNBOOK_DIR.glob("*.md"))
     if not runbook_files:
-        return json.dumps({"status": "NO_RUNBOOK_FOUND", "confidence": 0.0})
+        return json.dumps({
+            "status": "NO_RUNBOOK_FOUND",
+            "matched_runbook": "NONE",
+            "retrieval_method": "NONE",
+            "raw_similarity": 0.0,
+            "calibrated_confidence": 0.01,
+            "abstention_triggered": True,
+        })
 
     docs = [f.read_text(encoding="utf-8") for f in runbook_files]
     names = [f.name for f in runbook_files]
 
+    # 1. Exact Error-Code Match Boost
     for name, content in zip(names, docs):
         if query.strip() and query.lower() in content.lower():
+            cal_conf = _calibrate_confidence(1.0, "EXACT_BOOST")
             return json.dumps({
                 "status": "MATCH_FOUND",
-                "match_type": "EXACT",
+                "retrieval_method": "EXACT_BOOST",
                 "matched_runbook": name,
-                "confidence": 1.0,
+                "raw_similarity": 1.0,
+                "calibrated_confidence": cal_conf,
+                "abstention_triggered": False,
                 "content": content,
             })
 
-    vectorizer = TfidfVectorizer(stop_words="english")
-    tfidf_matrix = vectorizer.fit_transform(docs + [query])
-    similarities = cosine_similarity(tfidf_matrix[-1], tfidf_matrix[:-1]).flatten()
+    # 2. Sparse Lexical Ranking (TF-IDF)
+    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+    tfidf_all = vectorizer.fit_transform(docs + [query])
+    doc_sparse = tfidf_all[:-1]
+    query_sparse = tfidf_all[-1]
+    sparse_sims = cosine_similarity(query_sparse, doc_sparse).flatten()
 
-    best_idx = int(similarities.argmax())
-    best_score = float(round(similarities[best_idx], 3))
+    # 3. Dense Latent Semantic Vector Ranking (TruncatedSVD + L2 Norm)
+    n_components = min(len(docs), doc_sparse.shape[1] - 1)
+    if n_components >= 2:
+        svd = TruncatedSVD(n_components=n_components, random_state=42)
+        dense_all = normalize(svd.fit_transform(tfidf_all))
+        dense_sims = (dense_all[:-1] @ dense_all[-1]).flatten()
+    else:
+        dense_sims = sparse_sims.copy()
 
-    if best_score >= 0.15:
+    # 4. Reciprocal Rank Fusion (RRF, k=10)
+    k = 10.0
+    sparse_ranks = np.argsort(np.argsort(-sparse_sims)) + 1
+    dense_ranks = np.argsort(np.argsort(-dense_sims)) + 1
+    rrf_scores = (1.0 / (k + sparse_ranks)) + (1.0 / (k + dense_ranks))
+
+    best_idx = int(np.argmax(rrf_scores))
+    # Combine top sparse & dense cosine signals for calibration
+    hybrid_raw = float(round(0.6 * sparse_sims[best_idx] + 0.4 * max(0.0, dense_sims[best_idx]), 3))
+    cal_conf = _calibrate_confidence(hybrid_raw, "HYBRID_RRF_LSA")
+    abstain = cal_conf < ABSTENTION_THRESHOLD
+
+    if not abstain:
         return json.dumps({
             "status": "MATCH_FOUND",
-            "match_type": "TFIDF_SEMANTIC",
+            "retrieval_method": "HYBRID_RRF_LSA",
             "matched_runbook": names[best_idx],
-            "confidence": best_score,
+            "raw_similarity": hybrid_raw,
+            "calibrated_confidence": cal_conf,
+            "abstention_triggered": False,
             "content": docs[best_idx],
         })
 
     return json.dumps({
         "status": "NO_RUNBOOK_FOUND",
+        "retrieval_method": "HYBRID_RRF_LSA",
         "matched_runbook": "NONE",
-        "confidence": best_score,
-        "message": f"No runbook matched query '{query}'. Escalate to on-call engineer.",
+        "raw_similarity": hybrid_raw,
+        "calibrated_confidence": cal_conf,
+        "abstention_triggered": True,
+        "message": f"Abstention triggered (calibrated_confidence={cal_conf} < {ABSTENTION_THRESHOLD}). Escalate to human.",
     })

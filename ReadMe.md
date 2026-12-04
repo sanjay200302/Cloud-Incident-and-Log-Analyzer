@@ -549,7 +549,7 @@ This project demonstrates practical experience with:
 
 | Name | Role |
 |--------|--------|
-| **Sanjay** | System Designer, AI Engineer, Security & Multi-Agent Architecture |
+| **Sanjay Kumar** | System Designer, AI Engineer, Security & Multi-Agent Architecture |
 
 ---
 

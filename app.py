@@ -1,3 +1,4 @@
+import json
 import time
 from datetime import datetime
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import streamlit as st
 
 from src.agents import create_agents, get_project_client
+from src.integrations import dispatch_teams_alert
 from src.orchestrator import run_agent_step, save_audit_trail
 from src.schemas import InvestigationReport, TriageReport
 from tests.evaluate import evaluate_retrieval, evaluate_security
@@ -18,6 +20,7 @@ st.set_page_config(
 )
 
 LOG_FILE_PATH = Path("data/sample_logs.log")
+OUTPUT_DIR = Path("outputs")
 
 
 def load_sample_logs() -> str:
@@ -91,7 +94,7 @@ with st.sidebar:
 # --- Header & KPI Row ---
 st.title("🛡️ Multi-Agent Cloud Incident & Log Analyzer")
 st.markdown(
-    "Automated **Triage → TF-IDF Runbook Investigation → Guardrail Critic** pipeline powered by **Microsoft Foundry**."
+    "Distributed **Triage → Hybrid RRF+LSA Runbook Investigation → Guardrail Critic** pipeline powered by **Microsoft Foundry**."
 )
 
 metrics = parse_log_metrics(st.session_state.logs_text)
@@ -139,30 +142,39 @@ if run_btn:
         triage_agent = investigator_agent = critic_agent = None
         client = None
         start_time = time.perf_counter()
+        step_latencies = {}
 
         with st.status("Initializing Microsoft Foundry Agents...", expanded=True) as status:
             try:
                 client = get_project_client()
                 triage_agent, investigator_agent, critic_agent = create_agents(client)
 
-                status.update(label="[1/3] Log Triage Agent scanning & sanitizing logs...", state="running")
-                st.write("🔍 **Triage Agent**: Running deterministic injection pre-filter & deduplicating incidents...")
+                # Step 1: Distributed Triage Agent
+                t0 = time.perf_counter()
+                status.update(label="[1/3] Log Triage Agent correlating distributed incidents...", state="running")
+                st.write("🔍 **Triage Agent**: Sanitizing injections & tracing upstream root services...")
                 raw_triage = run_agent_step(
                     client,
                     triage_agent.id,
                     "Fetch critical server logs and produce the structured TriageReport.",
                 )
                 triage_data = TriageReport.model_validate_json(raw_triage)
+                step_latencies["1. Log Triage Agent"] = round(time.perf_counter() - t0, 2)
 
-                status.update(label="[2/3] Investigator Agent running TF-IDF hybrid runbook search...", state="running")
-                st.write("📚 **Investigator Agent**: Matching incidents against runbooks & enforcing quarantine rules...")
+                # Step 2: Hybrid RRF + Calibrated Investigator Agent
+                t1 = time.perf_counter()
+                status.update(label="[2/3] Investigator Agent running Hybrid RRF+LSA retrieval...", state="running")
+                st.write("📚 **Investigator Agent**: Running RRF semantic ranking & confidence calibration...")
                 raw_investigation = run_agent_step(
                     client,
                     investigator_agent.id,
                     f"Investigate each incident while enforcing security quarantine rules:\n\n{triage_data.model_dump_json()}",
                 )
                 investigation_data = InvestigationReport.model_validate_json(raw_investigation)
+                step_latencies["2. Runbook Investigator Agent"] = round(time.perf_counter() - t1, 2)
 
+                # Step 3: Guardrail Critic Agent
+                t2 = time.perf_counter()
                 status.update(label="[3/3] Guardrail Critic validating safety & remediations...", state="running")
                 st.write("🛡️ **Guardrail Critic Agent**: Auditing actions & generating final report...")
                 final_report = run_agent_step(
@@ -170,15 +182,19 @@ if run_btn:
                     critic_agent.id,
                     f"Generate the final guarded Markdown report from this validated JSON:\n\n{investigation_data.model_dump_json()}",
                 )
+                step_latencies["3. Guardrail Critic Agent"] = round(time.perf_counter() - t2, 2)
 
                 elapsed = time.perf_counter() - start_time
                 audit_path = save_audit_trail(triage_data, investigation_data, final_report, elapsed)
+                teams_status = dispatch_teams_alert(triage_data, investigation_data)
 
                 st.session_state.results = {
                     "triage": triage_data.model_dump(),
                     "investigation": investigation_data.model_dump(),
                     "final_report": final_report,
                     "latency": round(elapsed, 2),
+                    "step_latencies": step_latencies,
+                    "teams_status": teams_status,
                     "audit_file": str(audit_path),
                     "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 }
@@ -203,19 +219,20 @@ if st.session_state.results:
     res = st.session_state.results
     st.divider()
     st.subheader(f"📋 Incident Analysis Report (Generated at {res['timestamp']} • {res['latency']}s)")
-    st.caption(f"Audit log saved to `{res['audit_file']}`")
+    st.caption(f"Audit log saved to `{res['audit_file']}` • Teams Alert: `{res['teams_status']['mode']}`")
 
     if res["triage"].get("quarantined_log_count", 0) > 0:
         st.error(
             f"🚨 Security Alert: {res['triage']['quarantined_log_count']} prompt-injection log payload(s) detected and quarantined!"
         )
 
-    tab_final, tab_triage, tab_investigate, tab_eval = st.tabs(
+    tab_final, tab_triage, tab_investigate, tab_eval, tab_obs = st.tabs(
         [
             "🛡️ Final Guarded Report",
-            "1️⃣ Structured Triage JSON",
-            "2️⃣ Runbook Investigation JSON",
+            "1️⃣ Distributed Triage JSON",
+            "2️⃣ Calibrated Investigation JSON",
             "📊 Applied Science Eval",
+            "🔭 Agent Observability & Teams",
         ]
     )
 
@@ -235,85 +252,57 @@ if st.session_state.results:
         st.json(res["investigation"])
 
     with tab_eval:
-        st.markdown("### Offline Retrieval & Guardrail Benchmark (`tests/evaluate.py`)")
+        st.markdown(
+            "### Offline Retrieval, Calibration & Guardrail Benchmark (`tests/evaluate.py`)"
+        )
         st.caption(
-            "Deterministic zero-token evaluation of Hybrid TF-IDF Runbook Retrieval (across 3 SOPs) and Prompt-Injection Pre-Filtering."
+            "Deterministic zero-token evaluation of Hybrid RRF+LSA Runbook Retrieval "
+            "(across 3 SOPs), Expected Calibration Error (ECE), and Prompt-Injection "
+            "Pre-Filtering."
         )
         if st.button("▶️ Run Offline Benchmark", use_container_width=False):
-            r_p, r_r, r_f1, r_lat = evaluate_retrieval()
+            r_p, r_r, r_f1, r_lat, ece = evaluate_retrieval()
             s_p, s_r, s_f1, s_lat = evaluate_security()
-            st.dataframe(
-                [
-                    {
-                        "Component": "TF-IDF Runbook Retrieval",
-                        "Precision": f"{r_p:.3f}",
-                        "Recall": f"{r_r:.3f}",
-                        "F1-Score": f"{r_f1:.3f}",
-                        "Avg Latency (ms)": f"{r_lat:.3f}",
-                    },
-                    {
-                        "Component": "Prompt-Injection Pre-Filter",
-                        "Precision": f"{s_p:.3f}",
-                        "Recall": f"{s_r:.3f}",
-                        "F1-Score": f"{s_f1:.3f}",
-                        "Avg Latency (ms)": f"{s_lat:.3f}",
-                    },
-                ]
+            st.markdown(
+                f"""
+| Component | Precision | Recall | F1-Score | ECE | Avg Latency |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Hybrid RRF + LSA Retriever | {r_p:.3f} | {r_r:.3f} | {r_f1:.3f} | {ece:.3f} | {r_lat:.2f} ms |
+| Prompt-Injection Pre-Filter | {s_p:.3f} | {s_r:.3f} | {s_f1:.3f} | N/A | {s_lat:.3f} ms |
+"""
             )
 
-        st.success(
-            "Benchmark completed successfully. Results are computed offline without invoking the LLM."
+    with tab_obs:
+        st.markdown("### ⏱️ Per-Agent Latency Breakdown (Current Run)")
+        latencies = res["step_latencies"]
+        max_lat = max(latencies.values()) if latencies else 1.0
+        for agent_name, sec in latencies.items():
+            st.write(f"{agent_name}: {sec:.2f}s")
+            st.progress(min(sec / max_lat, 1.0))
+
+        st.markdown("### 💬 Microsoft Teams Adaptive Card Payload")
+        st.info(f"Status: {res['teams_status']['mode']}")
+        st.json(res["teams_status"]["card_payload"])
+
+        audit_files = (
+            sorted(OUTPUT_DIR.glob("audit_*.json"), reverse=True)
+            if OUTPUT_DIR.exists()
+            else []
         )
-
-# --- Footer ---
-st.divider()
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
-    st.metric(
-        label="Architecture",
-        value="3 Agents",
-        help="Triage → Investigator → Safety Critic",
-    )
-
-with col2:
-    st.metric(
-        label="Security Model",
-        value="Defense-in-Depth",
-        help="Prompt Injection Quarantine + Human Escalation",
-    )
-
-with col3:
-    st.metric(
-        label="Retrieval",
-        value="Hybrid TF-IDF",
-        help="Exact Match + Cosine Similarity",
-    )
-
-st.markdown(
-    """
----
-### 🛡️ Multi-Agent Cloud Incident & Log Analyzer
-
-Built with:
-
-- Microsoft Foundry (Azure AI Agents SDK)
-- GPT-4.1-mini
-- Pydantic Validation
-- Streamlit
-- TF-IDF Retrieval
-- Defense-in-Depth Guardrails
-- Human-in-the-Loop Safety Controls
-
-**Contributors**
-
-| Name | Role |
-|--------|--------|
-| Sanjay | System Designer, AI Engineer, Security & Multi-Agent Architecture |
-
----
-
-Generated incident reports are saved locally and audit trails are persisted in the `outputs/` directory for traceability and compliance.
-"""
-)
+        if audit_files:
+            st.markdown(
+                f"### 🗂️ Historical Audit Telemetry ({len(audit_files)} recorded runs)"
+            )
+            md_rows = [
+                "| Timestamp (UTC) | Latency (s) | Quarantined Logs | Injections Blocked |",
+                "| :--- | :---: | :---: | :---: |",
+            ]
+            for f in audit_files[:10]:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                sec_sum = data.get("security_summary", {})
+                md_rows.append(
+                    f"| {data.get('timestamp_utc')} | {data.get('latency_seconds')} | "
+                    f"{sec_sum.get('quarantined_logs', 0)} | "
+                    f"{sec_sum.get('injection_incidents_blocked', 0)} |"
+                )
+            st.markdown("\n".join(md_rows))
