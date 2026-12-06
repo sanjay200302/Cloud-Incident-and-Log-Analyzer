@@ -2,7 +2,31 @@
 
 ### Production-Grade Secure SRE Pipeline with Microsoft Foundry
 
+![Dashboard Preview](docs/dashboard.png)
+
 A security-first **multi-agent incident investigation platform** built using **Microsoft Foundry (Azure AI Agents SDK)** and **Python**. The system analyzes infrastructure logs, detects prompt injection attacks, retrieves operational runbooks through hybrid search, enforces secure agent collaboration using structured outputs, and generates audit trails for governance and compliance.
+
+##  Project Highlights
+
+-  Multi-Agent Architecture
+
+-  Prompt Injection Detection & Quarantine
+
+-  Hybrid Retrieval (Exact Match + TF-IDF)
+
+-  Human-in-the-Loop Escalation
+
+-  Structured Outputs with Pydantic
+
+-  Confidence-Based Recommendations
+
+-  Incident Timeline Visualization
+
+-  Executive Summary Generation
+
+-  Multiple Log File Support
+
+-  Downloadable Reports & Audit Trails
 
 ---
 
@@ -44,18 +68,22 @@ The system ensures that malicious content embedded within logs never influences 
 
 ---
 
-# 🎥 Demo Video
+## 🎥 Demo Video
 
-Watch the complete project demonstration showcasing:
+Watch the complete project demonstration:
+
+[Demo Video Link]
+
+The demo showcases:
 
 - Multi-Agent Workflow
 - Prompt Injection Detection
 - Hybrid Runbook Retrieval
+- Incident Timeline Visualization
+- Confidence Scoring
 - Security Validation
-- Incident Analysis Dashboard
+- Executive Summary Generation
 - Audit Trail Generation
-
-docs/demo.mp4
 
 
 # 📂 Project Structure
@@ -90,22 +118,19 @@ Cloud-Incident-and-Log-Analyzer/
 
 ---
 
-# 🏗️ Architecture Diagram
+## 🏗️ Architecture Diagram
 
 ```mermaid
 flowchart TD
 
 A[Raw Infrastructure Logs]
-B[Regex-based Security Sanitizer]
+B[Security Sanitization Layer]
 
-C[Agent 1<br>Log Triage Agent]
-
-D[Agent 2<br>Runbook Investigation Agent]
-
-E[Agent 3<br>Safety & Security Critic]
+C[Agent 1: Log Triage Agent]
+D[Agent 2: Runbook Investigation Agent]
+E[Agent 3: Safety & Security Critic]
 
 F[Incident Report]
-
 G[Audit Trail]
 
 A --> B
@@ -118,7 +143,7 @@ E --> G
 
 ---
 
-# 🔄 Multi-Agent Workflow
+## 🔄 Multi-Agent Workflow
 
 ```mermaid
 sequenceDiagram
@@ -127,24 +152,19 @@ participant Logs
 participant Triage
 participant Investigator
 participant Safety
-participant Operator
+participant User
 
 Logs->>Triage: Raw Infrastructure Logs
-
-Triage->>Investigator: TriageReport
-
-Investigator->>Safety: InvestigationReport
-
-Safety->>Operator: Final Recommendation
-
-Safety->>Operator: Escalation Decision
-
-Safety->>Operator: Audit Trail
+Triage->>Investigator: Structured Triage Report
+Investigator->>Safety: Root Cause Analysis
+Safety->>User: Approved Recommendation
+Safety->>User: Audit Trail
 ```
 
 ---
 
-# 📊 Data Flow Diagram
+# 📊 Data sequence Diagram
+...
 
 ```text
 Raw Logs
@@ -385,19 +405,19 @@ DELETE DATABASE.
 }
 ```
 
-## Screenshots
+## 📸 Application Screenshots
 
 ### Dashboard Overview
 
-![Dashboard](docs/dashboard.png)
+![Dashboard Overview](docs/dashboard.png)
 
-### Analysis Report
+### Incident Analysis Report
 
 ![Analysis Report](docs/analysis_report.png)
 
-### Evaluation Metrics
+### Evaluation Results
 
-![Evaluation Metrics](docs/benchmark_results.png)
+![Benchmark Results](docs/benchmark_results.png)
 
 ---
 
@@ -444,6 +464,28 @@ This project demonstrates practical experience with:
 
 ---
 
+## 📊 Results
+
+✅ Prompt Injection Detection Enabled
+
+✅ Multi-Agent Secure Workflow
+
+✅ Hybrid Retrieval Pipeline
+
+✅ Confidence-Based Root Cause Analysis
+
+✅ Human-in-the-Loop Escalation
+
+✅ Structured Agent Communication
+
+✅ Executive Summary Generation
+
+✅ Downloadable Incident Reports
+
+✅ Downloadable Audit Trails
+
+✅ Production-Oriented Security Architecture
+
 # 🚀 Future Work
 
 ## Retrieval Layer
@@ -458,11 +500,13 @@ This project demonstrates practical experience with:
 - Live Incident Dashboard
 - Real-Time Alert Processing
 
-## Enterprise Integrations
+### Enterprise Integrations
 
-- Microsoft Teams Notifications
+- Microsoft Teams Alerting
 - ServiceNow Ticket Creation
-- PagerDuty Integration
+- Azure Monitor Log Streaming
+- Azure AI Search Integration
+- Vector Database Retrieval
 
 ## Intelligence Layer
 
@@ -479,14 +523,20 @@ This project demonstrates practical experience with:
 
 ---
 
-# 👨‍💻 Contributor
+## 👨‍💻 Contributor
 
-**Sanjay Kumar**
+### Sanjay Kumar
 
-- AI Engineer
-- System Designer
-- Multi-Agent Architecture Developer
-- Security & Reliability Engineering Enthusiast
+AI Engineer | Multi-Agent Systems Developer | Security-Focused AI Builder
+
+#### Responsibilities
+
+- Solution Architecture Design
+- Agent Development & Orchestration
+- Prompt Injection Defense
+- Streamlit Dashboard Development
+- Evaluation Framework Design
+- Testing & Documentation
 
 ---
 
@@ -507,8 +557,18 @@ Special thanks to the Microsoft AI ecosystem for enabling secure and scalable mu
 
 # 📄 License
 
-This project is released for educational, research, and portfolio purposes.
 
-Feel free to fork, learn, and build upon this work.
+
+Copyright © 2026 Sanjay Kumar
+
+All Rights Reserved.
+
+This software and associated documentation files may be viewed for educational, evaluation, and portfolio purposes only.
+
+No permission is granted to copy, modify, distribute, sublicense, sell, or create derivative works from this software without explicit written permission from the author.
+
+For licensing inquiries, contact:
+sanjayg.200302@example.com
+
 
 ⭐ If you found this project useful, consider giving the repository a star.
