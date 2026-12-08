@@ -72,18 +72,18 @@ The system ensures that malicious content embedded within logs never influences 
 
 Watch the complete project demonstration:
 
-[Demo Video Link]
+Demo Video: [Watch Here](https://drive.google.com/file/d/17iifQOY542_Wa4sDXg_8bIlir6t9rA3-/view?usp=sharing)
 
 The demo showcases:
 
-- Multi-Agent Workflow
-- Prompt Injection Detection
-- Hybrid Runbook Retrieval
-- Incident Timeline Visualization
-- Confidence Scoring
-- Security Validation
-- Executive Summary Generation
-- Audit Trail Generation
+- Multi-Agent Incident Investigation
+- Prompt Injection Detection & Quarantine
+- Root Cause Analysis
+- Security Incident Classification
+- Safe Automated Actions
+- Human Escalation Workflow
+- Incident Resolution Report Generation
+- Audit Trail & Governance Controls
 
 
 # 📂 Project Structure
